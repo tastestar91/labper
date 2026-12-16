@@ -17,7 +17,6 @@
 #   ros2 run labper cup_pour up=37                 입구를 더 낮게 (기본 42). 닿으면 up=47 처럼 올림
 #   부은 뒤 병까지 잰 값 + Enter = 바로 다음 붓기 (각도는 알아서), r = 관절 값으로 이어 감, q = 끝 (컵을 제자리에 놓음) (12-16 사용자)
 # [기록] logs/cup_pour6.csv (붓기마다 한 줄: 컵에 있던 양, 각도, 나온 양. 다음 실행부터 각도를 고치는 데 씀), logs/cup_steps.csv (단계), logs/cup_force.csv (기울이는 중 Fz), 화면 내용은 run_logs/
-#        pour.db 의 cup_pours: cup_pour6.csv 와 같은 줄 (통합 full_test 의 컵 붓기도)
 # ============================================================
 import contextlib
 import csv
@@ -31,7 +30,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
-from labper import pour_db, pour_move, run_signal
+from labper import pour_move, run_signal
 from labper.cup_shape import CUP_D1, CUP_G, GRIP_DOWN, GRIP_N, GRIP_TO_LIP, SITE
 from labper.pour_move import POS_TOL, ROBOT_ID, ROT_TOL, RunLog, append_csv, pos_gap, r2, rot_gap, rot_zyz, stop_robot
 from labper.pour_target import EMPTY_G, move_stop, trim_mean
@@ -569,7 +568,6 @@ def make_probe(node, log, goal, st, length, check=0, alone=False):
                                         "up": LIP_UP, "back": LIP_BACK}
             if real or not alone:                                   # 가상 로봇의 통합 실행은 기록에 섞지 않음
                 append_csv("cup_pour6.csv", row)
-                save_db(row, st, real=int(real))
             st["last"] = (row, robot) if sc is None and robot is not None else None   # 관절 값으로만 끝나면 마지막에 저울로 확인
             if sc is not None:
                 print(f"   예상 (병 포함): {st['est'] + guess + tare:.0f} g | 실제 {sc:.0f} g | 차이 {gain - guess:+.0f} g, 남은 컵 무게 (컵 포함) {max(0.0, cup - now) + CUP_G:.0f} g", flush=True)
@@ -605,15 +603,6 @@ def check_start(node):
         raise RuntimeError("로봇이 A, B, C 자리에 내려가 있음 (이대로 시작하면 부딪힘). 그리퍼를 벌리고 펜던트로 똑바로 위로 240 mm 올린 뒤 다시 실행")
 
 
-def save_db(row, st, **more):
-    """붓기 한 줄을 pour.db 의 cup_pours 에도 남김. 실패하면 알리기만 하고 계속 (CSV 에는 남아 있음)"""
-    if st.get("t0"):                                            # 붓기 전 기준 토크 (DB 에만)
-        more.update({f"base_j{k + 1}_mnm": r2(st["t0"][k]) for k in range(6)})
-    _, err = pour_db.save_cup(row, st.get("site", SITE), at=time.strftime("%Y-%m-%d %H:%M:%S"), **more)
-    if err:
-        print(f"   !! DB 저장 실패 (CSV 에는 남음): {err}", flush=True)
-
-
 def check_scale(st):
     """관절 값(r)으로만 부었으면 다 끝난 뒤 저울 값을 한 번 받아 비교하고 기록 (다음 실행부터 환산에 쓰임). 로봇은 안 움직임"""
     if not st.get("last"):
@@ -634,7 +623,6 @@ def check_scale(st):
     diff = robot + EMPTY_G - v
     row = {**row, "저울 총(g)": r2(v), "판단": "끝나고 저울"}
     append_csv("cup_pour6.csv", row)
-    save_db(row, st)                            # 같은 붓기 줄에 저울 값만 채워짐
     print(f"마지막 비교 (병 포함): 저울 {v:.0f} g | 관절 {robot + EMPTY_G:.0f} g | 차이 {diff:+.0f} g ({'목표 안' if abs(diff) <= GOAL_ERR else '목표 벗어남'}, 목표 ±{GOAL_ERR:g} g)", flush=True)
 
 

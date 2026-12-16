@@ -2,15 +2,13 @@
 """붓기 실행 기록을 SQLite 파일에 남김: 실행 전후 병 무게(g)와 결과.
 
 파일: <저장소>/backend/data/pour.db  (환경변수 RD2_POUR_DB 로 바꿀 수 있음, backend/data/ 는 git 에 안 올라감)
-표:   pour_runs  실행 1번당 1줄, pour_target_steps  병 붓기 단계마다, cup_pours  컵 붓기 1번마다 (cup_pour, full_test)
-옛 컵 기록(logs/cup_pour*.csv) 넣기: python3 pour_db.py cups <logs 폴더>   (여러 번 해도 겹치지 않음)
+표:   pour_runs  실행 1번당 1줄, pour_target_steps  병 붓기 단계마다
+컵 붓기 기록은 여기 안 남김: logs/cup_pour*.csv 와 PostgreSQL(csv_rows)에 같은 줄이 들어감 (12-17 사용자: 중복 저장 없앰)
 기록이 실패해도 로봇 동작에는 영향을 주지 않음 (오류를 밖으로 내보내지 않고 False 를 돌려줌).
 """
-import csv
 import datetime
 import os
 import sqlite3
-import sys
 
 BOTTLES = (("a", "A 병"), ("b", "B 병"), ("recv", "받는 병"))
 
@@ -66,38 +64,6 @@ STEP_COLUMNS = """
     scale_poured_g REAL,            -- 저울 - 빈 병 80 g
     PRIMARY KEY (run_id, step)
 """
-
-# 컵 붓기 1번마다 1줄 (2026-12-16 추가). HMI 의 J5 계산이 pour_target_steps 를 읽으므로 섞지 않고 따로 둠
-CUP_COLUMNS = """
-    run_id      TEXT,               -- cup_pour, full_test 붓기 부분의 실행ID (CSV 와 같음)
-    site        TEXT,               -- 컵 자리 A / B
-    step        INTEGER,            -- 그 컵의 몇 번째 붓기
-    at          TEXT,               -- 저장한 때 (CSV 에서 옮긴 옛 기록은 비어 있음)
-    real        INTEGER,            -- 1 실제 로봇, 0 가상 로봇 (옛 기록은 비어 있음)
-    goal_g      REAL,               -- 이 컵에서 쏟을 자갈 g
-    cup_start_g REAL,               -- 처음 컵에 있던 자갈 g (컵 무게 뺌)
-    cup_before_g REAL,              -- 이번 붓기 전 컵에 있던 자갈 g (컵 무게 뺌)
-    rec_deg     REAL,               -- 추천 각도
-    pick_deg    REAL,               -- 고른 각도
-    stop_deg    REAL,               -- 실제 각도
-    guess_g     REAL,               -- 이번에 나올 것으로 예상한 양 g
-    poured_g    REAL,               -- 이번에 나온 양 g (judge 기준)
-    robot_g     REAL,               -- 관절 토크로 잰, 이 컵에서 지금까지 나온 양 g
-    scale_g     REAL,               -- 저울 값 g (받는 병 80 g 포함, 먼저 부은 컵 몫은 뺌), 안 쟀으면 비어 있음
-    judge       TEXT,               -- 저울 / 로봇 / 끝나고 저울
-    guard       INTEGER,            -- 1 = 안전장치로 멈춤
-    slip        INTEGER,            -- 1 = 컵이 미끄러짐
-    j1_mnm REAL, j2_mnm REAL, j3_mnm REAL, j4_mnm REAL, j5_mnm REAL, j6_mnm REAL,   -- 기준 대비 관절 토크 변화
-    grip_n      REAL,               -- 잡는 힘 N
-    lip_up      REAL, lip_back REAL,   -- 입구 높이·뒤쪽 거리 mm (cup_pour 의 up, back)
-    base_j1_mnm REAL, base_j2_mnm REAL, base_j3_mnm REAL, base_j4_mnm REAL, base_j5_mnm REAL, base_j6_mnm REAL,   -- 붓기 전 기준 재기(컵을 들고 60° 들렀다 세운 채)의 관절 토크 mNm. DB 에만 남김 (CSV 에는 없음)
-    PRIMARY KEY (run_id, site, step)
-"""
-CUP_KEYS = {"목표(g)": "goal_g", "컵 처음(g)": "cup_start_g", "붓기 전 컵(g)": "cup_before_g", "추천(deg)": "rec_deg",
-            "고른 각도(deg)": "pick_deg", "실제 각도(deg)": "stop_deg", "예상 양(g)": "guess_g", "이번에 나온 양(g)": "poured_g",
-            "로봇 누적(g)": "robot_g", "저울 총(g)": "scale_g", "판단": "judge", "안전장치": "guard", "미끄러짐": "slip",
-            "잡는 힘(N)": "grip_n", "up": "lip_up", "back": "lip_back", **{f"J{k} 변화(mNm)": f"j{k}_mnm" for k in range(1, 7)}}
-
 
 def _to_pg(kind, row):
     """수집기로 알림 (/labper/record -> PostgreSQL). labper/record_pub.py. 실패해도 조용히"""
@@ -204,74 +170,3 @@ def save_step(run_id, step):
         return path, None
     except (sqlite3.Error, OSError) as e:
         return None, str(e)
-
-
-def save_cup(csv_row, site, **more):
-    """컵 붓기 1줄 저장. csv_row: cup_pour*.csv 에 쓰는 줄 그대로, more: at, real. 같은 붓기를 다시 저장하면 그 줄을 고침 (끝나고 저울).
-    실패해도 로봇은 계속 -> (경로 또는 None, 오류)"""
-    try:
-        row = {"run_id": csv_row["실행ID"], "site": site, "step": int(csv_row["단계"])}
-        for k, col in CUP_KEYS.items():
-            v = csv_row.get(k)
-            row[col] = None if v in ("", None) else int(v == "예") if col in ("guard", "slip") else v
-        row.update(more)
-        path = db_path()
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        db = sqlite3.connect(path, timeout=5)
-        try:
-            with db:
-                db.execute(f"CREATE TABLE IF NOT EXISTS cup_pours ({CUP_COLUMNS})")
-                have = {r[1] for r in db.execute("PRAGMA table_info(cup_pours)")}
-                for k in range(1, 7):                   # 옛 표에는 기준 토크 칸이 없음 -> 덧붙임
-                    if f"base_j{k}_mnm" not in have:
-                        db.execute(f"ALTER TABLE cup_pours ADD COLUMN base_j{k}_mnm REAL")
-                db.execute(f"INSERT INTO cup_pours ({', '.join(row)}) VALUES ({', '.join('?' * len(row))}) "
-                           f"ON CONFLICT (run_id, site, step) DO UPDATE SET {', '.join(f'{c} = excluded.{c}' for c in row)}", list(row.values()))
-        finally:
-            db.close()
-        return path, None
-    except Exception as e:                      # 기록 때문에 로봇이 컵을 든 채 멈추면 안 됨
-        return None, str(e)
-
-
-def import_cups(logs):
-    """옛 cup_pour*.csv 를 cup_pours 에 넣음. 자리는 cup_steps.csv 로 알아내고, 거기 없는 실행(full_test)은 A 다음 B 순서로 봄 -> 줄 수"""
-    def rows(name):
-        path = os.path.join(logs, name)
-        if not os.path.exists(path):
-            return []
-        with open(path, encoding="utf-8-sig", newline="") as fp:
-            return list(csv.DictReader(fp))
-
-    sites = {r["실행ID"]: r["병"] for r in rows("cup_steps.csv") if r["병"] in ("A", "B")}
-    live = set()                                # 실행하면서 바로 저장된 실행은 건드리지 않음 (자리·시각이 이미 정확함)
-    if os.path.exists(db_path()):
-        db = sqlite3.connect(db_path(), timeout=5)
-        try:
-            if db.execute("SELECT 1 FROM sqlite_master WHERE name = 'cup_pours'").fetchone():
-                live = {r[0] for r in db.execute("SELECT DISTINCT run_id FROM cup_pours WHERE at IS NOT NULL")}
-        finally:
-            db.close()
-    count, full = 0, {}                         # full: 실행ID -> [지금 자리, 마지막 단계]
-    for name in ["cup_pour.csv"] + [f"cup_pour{i}.csv" for i in range(2, 7)]:
-        for r in rows(name):
-            run, step = r["실행ID"], int(r["단계"])
-            if run in live:
-                continue
-            site = sites.get(run)
-            if site is None:
-                cur = full.setdefault(run, ["A", 0])
-                if step <= cur[1]:
-                    cur[0] = "B"
-                cur[1], site = step, cur[0]
-            path, err = save_cup(r, site)
-            if err:
-                raise RuntimeError(f"{name} {run} {step}: {err}")
-            count += 1
-    return count
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] != "cups":
-        sys.exit("쓰는 법: python3 pour_db.py cups <logs 폴더>")
-    print(f"cup_pours 에 {import_cups(sys.argv[2])} 줄 넣음 -> {db_path()}")
